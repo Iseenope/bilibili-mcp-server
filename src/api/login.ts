@@ -1,5 +1,5 @@
 import { updateCookie } from '../config.js';
-import { noProxyFetch } from './http.js';
+import { getAllSetCookies, noProxyFetch } from './http.js';
 
 // ─── 常量 ─────────────────────────────────────────────────
 
@@ -9,7 +9,12 @@ const POLL_RETRY = 30; // 最多轮询 30 次（60 秒）
 
 // ─── 请求辅助 ────────────────────────────────────────────
 
-async function apiGet(url: string): Promise<Record<string, unknown>> {
+interface ApiGetResult {
+  json: Record<string, unknown>;
+  setCookies: string[];
+}
+
+async function apiGet(url: string): Promise<ApiGetResult> {
   const res = await noProxyFetch(url, {
     headers: {
       'User-Agent': USER_AGENT,
@@ -17,7 +22,47 @@ async function apiGet(url: string): Promise<Record<string, unknown>> {
     },
     signal: AbortSignal.timeout(10_000),
   });
-  return res.json() as Promise<Record<string, unknown>>;
+  return {
+    json: (await res.json()) as Record<string, unknown>,
+    setCookies: getAllSetCookies(res.headers),
+  };
+}
+
+function collectLoginCookies(
+  data: {
+    url?: string;
+    cookie_info?: { cookies: Array<{ name: string; value: string }> };
+  },
+  setCookieHeaders: string[]
+): Map<string, string> {
+  const cookies = new Map<string, string>();
+  const put = (name: string, value: string): void => {
+    if (name && value) cookies.set(name.toLowerCase(), value);
+  };
+
+  // Legacy response shape.
+  for (const cookie of data.cookie_info?.cookies ?? []) {
+    put(cookie.name, cookie.value);
+  }
+
+  // Current web QR response includes credentials in the success redirect URL.
+  if (data.url) {
+    try {
+      const url = new URL(data.url);
+      for (const [name, value] of url.searchParams) put(name, value);
+    } catch {
+      // Ignore malformed redirect URLs and continue with response cookies.
+    }
+  }
+
+  // Some deployments return the same credentials as Set-Cookie headers.
+  for (const header of setCookieHeaders) {
+    const pair = header.split(';', 1)[0];
+    const equals = pair.indexOf('=');
+    if (equals > 0) put(pair.slice(0, equals).trim(), pair.slice(equals + 1).trim());
+  }
+
+  return cookies;
 }
 
 // ─── 类型 ─────────────────────────────────────────────────
@@ -43,23 +88,24 @@ export interface LoginCheckResult {
  * 返回二维码 URL 和 Key
  */
 export async function generateQrCode(): Promise<QrCodeResult> {
-  const json = (await apiGet(
+  const { json } = (await apiGet(
     `${API_BASE}/x/passport-login/web/qrcode/generate`
-  )) as {
+  ));
+  const response = json as {
     code: number;
     data?: { url: string; qrcode_key: string };
   };
 
-  if (json.code !== 0 || !json.data) {
-    if ((json.data as Record<string, unknown>)?.is_new) {
+  if (response.code !== 0 || !response.data) {
+    if ((response.data as Record<string, unknown>)?.is_new) {
       // 可能已经登录
     }
-    throw new Error(`获取二维码失败: code=${json.code}`);
+    throw new Error(`获取二维码失败: code=${response.code}`);
   }
 
   return {
-    url: json.data.url,
-    qrcode_key: json.data.qrcode_key,
+    url: response.data.url,
+    qrcode_key: response.data.qrcode_key,
   };
 }
 
@@ -74,9 +120,10 @@ export async function pollQrCode(
   maxRetries: number = POLL_RETRY
 ): Promise<LoginCheckResult> {
   for (let i = 0; i < maxRetries; i++) {
-    const json = (await apiGet(
+    const { json, setCookies } = (await apiGet(
       `${API_BASE}/x/passport-login/web/qrcode/poll?qrcode_key=${qrcode_key}`
-    )) as {
+    ));
+    const response = json as {
       code: number;
       data?: {
         code: number;
@@ -94,7 +141,7 @@ export async function pollQrCode(
       };
     };
 
-    const data = json.data;
+    const data = response.data;
     if (!data) {
       return { status: 'pending', message: '无效响应' };
     }
@@ -106,22 +153,17 @@ export async function pollQrCode(
     // 86038 = 二维码已过期 (expired)
     switch (data.code) {
       case 0: {
-        // 登录成功！提取 Cookie
-        const cookieInfo = data.cookie_info;
-        if (!cookieInfo) {
-          return { status: 'confirmed', message: '登录成功，但未获取到 Cookie 信息' };
-        }
+        // 登录成功！兼容旧 cookie_info、成功 URL 参数和 Set-Cookie 响应头。
+        const cookies = collectLoginCookies(data, setCookies);
+        const sessdata = cookies.get('sessdata') || '';
+        const bili_jct = cookies.get('bili_jct') || '';
+        const dede_user_id = cookies.get('dedeuserid') || '';
 
-        const cookies = cookieInfo.cookies;
-        const getCookie = (name: string): string =>
-          cookies.find((c) => c.name === name)?.value || '';
-
-        const sessdata = getCookie('SESSDATA');
-        const bili_jct = getCookie('bili_jct');
-        const dede_user_id = getCookie('DedeUserID');
-
-        if (!sessdata) {
-          return { status: 'confirmed', message: '登录成功，但未获取到 SESSDATA' };
+        if (!sessdata || !bili_jct || !dede_user_id) {
+          return {
+            status: 'confirmed',
+            message: '登录成功，但响应中缺少必要的 Cookie 字段，请重新扫码',
+          };
         }
 
         // 保存到配置
@@ -129,12 +171,13 @@ export async function pollQrCode(
           sessdata,
           bili_jct,
           dede_user_id,
+          refresh_token: data.refresh_token,
           lastRefresh: Date.now(),
         });
 
         const result: LoginCheckResult = {
           status: 'confirmed',
-          message: `✅ 扫码登录成功！用户: ${getCookie('DedeUserID') || dede_user_id || '?'}`,
+          message: `✅ 扫码登录成功！用户: ${dede_user_id}`,
           cookie: { sessdata, bili_jct, dede_user_id },
           refresh_token: data.refresh_token,
         };

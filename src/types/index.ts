@@ -26,6 +26,7 @@ export interface CookieData {
   sessdata: string;
   bili_jct: string;
   dede_user_id: string;
+  refresh_token?: string;
   lastRefresh?: number;
 }
 
