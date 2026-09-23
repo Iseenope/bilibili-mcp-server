@@ -235,6 +235,7 @@ export async function refreshCookie(): Promise<{
   if (newSessdata) updatedData.sessdata = newSessdata;
   if (newJct) updatedData.bili_jct = newJct;
   if (newDedeUserId) updatedData.dede_user_id = newDedeUserId;
+  if (newRefreshToken) updatedData.refresh_token = newRefreshToken;
 
   updateCookie(updatedData);
 

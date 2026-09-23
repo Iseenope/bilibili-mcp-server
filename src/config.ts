@@ -30,8 +30,8 @@ export function loadConfig(): Config {
   config.refreshToken = process.env.BILIBILI_REFRESH_TOKEN;
   config.fullCookie = process.env.BILIBILI_FULL_COOKIE;
 
-  // 如果有文件路径且环境变量为空，尝试从文件读取
-  if (config.cookieFile && (!config.sessdata || !config.bili_jct)) {
+  // 文件作为环境变量的兜底，也用于恢复扫码登录保存的 refresh_token
+  if (config.cookieFile) {
     try {
       const fileData = JSON.parse(
         fs.readFileSync(config.cookieFile, 'utf-8')
@@ -39,6 +39,7 @@ export function loadConfig(): Config {
       config.sessdata ||= fileData.sessdata;
       config.bili_jct ||= fileData.bili_jct;
       config.dede_user_id ||= fileData.dede_user_id;
+      config.refreshToken ||= fileData.refresh_token;
     } catch {
       // 文件不存在或格式错误，忽略
     }
@@ -88,6 +89,7 @@ export function updateCookie(data: Partial<CookieData>): void {
   if (data.sessdata) config.sessdata = data.sessdata;
   if (data.bili_jct) config.bili_jct = data.bili_jct;
   if (data.dede_user_id) config.dede_user_id = data.dede_user_id;
+  if (data.refresh_token) config.refreshToken = data.refresh_token;
   // 重置缓存
   cachedConfig = config;
 
@@ -96,6 +98,7 @@ export function updateCookie(data: Partial<CookieData>): void {
     sessdata: config.sessdata,
     bili_jct: config.bili_jct,
     dede_user_id: config.dede_user_id,
+    refresh_token: config.refreshToken,
     lastRefresh: data.lastRefresh || Date.now(),
   });
 }

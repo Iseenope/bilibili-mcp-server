@@ -2,6 +2,7 @@
 
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
+import { readFileSync } from 'node:fs';
 import { loadEnvFile } from './env.js';
 import { loadConfig } from './config.js';
 import { noProxyFetch } from './api/http.js';
@@ -21,10 +22,9 @@ loadEnvFile();
 
 // ─── 启动信息 ─────────────────────────────────────────────
 
-const pkg = {
-  name: 'bilibili-mcp-server',
-  version: '1.0.0',
-};
+const pkg = JSON.parse(
+  readFileSync(new URL('../package.json', import.meta.url), 'utf-8')
+) as { name: string; version: string };
 
 console.error(`[bilibili-mcp] Starting ${pkg.name} v${pkg.version}...`);
 
@@ -103,7 +103,7 @@ async function main(): Promise<void> {
   const transport = new StdioServerTransport();
   await server.connect(transport);
 
-  const toolCount = 22; // 目前 22 个工具
+  const toolCount = 31;
   console.error(`[bilibili-mcp] ✅ Server running on stdio`);
   console.error(`[bilibili-mcp] 📋 Tools registered: ${toolCount} 个工具`);
   console.error(`[bilibili-mcp] 🔄 Cookie auto-refresh: ${process.env.BILIBILI_AUTO_REFRESH !== 'false' ? 'enabled' : 'disabled'}`);
