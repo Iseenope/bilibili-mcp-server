@@ -4,6 +4,15 @@
 
 Model Context Protocol server for Bilibili. Provides video search, comments, danmaku, subtitles, user info, articles, QR login, live screenshot with vision analysis, and more. 31 tools total.
 
+## Changelog
+
+### 1.2.1
+
+- Fix: when not logged in, `nav` returns `-101`, which made every WBI-dependent endpoint (`user_info` / `user_videos` / `video_subtitle`) fail with "failed to get WBI key". `wbi_img` is returned even when logged out; we now only fail when it is actually missing.
+- Add: automatic `buvid3` / `buvid4` acquisition (`x/frontend/finger/spi`, cached for 1 hour), attached to all requests and rotated on `-352`.
+- Fix: `user_videos` now sends `dm_img_str` / `dm_cover_img_str` / `dm_img_inter` to avoid risk-control `-352`.
+- Improved: `-352` / `-403` retry strategy is now "rotate buvid → refresh WBI key → degrade space endpoints to non-WBI path".
+
 ## Tools
 
 | Category | Tools | Count |
