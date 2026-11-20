@@ -1,5 +1,6 @@
 import { getCookie, getFullCookieString } from '../config.js';
 import { signWbi, clearWbiCache } from './wbi.js';
+import { buvidCookiePart, clearBuvid, ensureBuvid } from './buvid.js';
 import { noProxyFetch, isRetryableError } from './http.js';
 import { BilibiliResponse, BILI_ERROR_MAP } from '../types/index.js';
 
@@ -55,11 +56,13 @@ function decreaseInterval(): void {
 
 /** 构造默认请求头 */
 function getHeaders(): Record<string, string> {
+  const buvid = buvidCookiePart();
+  const cookie = [getFullCookieString(), buvid].filter(Boolean).join('; ');
   return {
     'User-Agent':
-      'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+      'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
     Referer: 'https://www.bilibili.com',
-    Cookie: getFullCookieString(),
+    ...(cookie ? { Cookie: cookie } : {}),
   };
 }
 
@@ -78,6 +81,9 @@ async function request<T>(
   } = {}
 ): Promise<T> {
   await throttle();
+
+  // 所有请求先确保有 buvid（首次会多一次 spi 请求，之后 1 小时内走缓存）
+  await ensureBuvid();
 
   const { method = 'GET', params = {}, body, useWbi = false, noCookie = false, baseUrl = API_BASE } = options;
   let queryParams = { ...params };
@@ -142,16 +148,23 @@ async function request<T>(
 
       const json = JSON.parse(text) as BilibiliResponse<T>;
 
-      // 处理 WBI 签名失败，先清缓存重试一次，仍失败则永久降级到非 WBI 接口
-      if (json.code === -352 && retries < MAX_RETRIES) {
+      // 处理 WBI 签名/风控失败：先换 buvid，再刷密钥；空间类接口直接降级到非 WBI 路径
+      if ((json.code === -352 || json.code === -403) && retries < MAX_RETRIES) {
         retries++;
-        if (retries === 1) {
-          // 第 1 次重试：清缓存重新获取 wbi 密钥
-          clearWbiCache();
-        } else {
-          // 第 2 次重试：降级到底，去掉 WBI 签名
+        const isSpacePath = path.includes('/space/');
+        if (isSpacePath && retries >= 2) {
+          // 空间接口的非 WBI 路径（/x/space/arc/search）反而更宽松：不带签名可读公开投稿
           wbiDisabled = true;
-          console.error(`[wbi] 连续 ${retries} 次 -352，已降级到非 WBI 接口`);
+          console.error(`[wbi] ${path} 返回 ${json.code}，降级到非 WBI 路径重试`);
+          continue;
+        }
+        if (retries === 1) {
+          // 第 1 次重试：换一个 buvid 指纹（风控主要盯这个）
+          clearBuvid();
+          await ensureBuvid();
+        } else {
+          // 第 2 次重试：清缓存重新获取 wbi 密钥
+          clearWbiCache();
         }
         continue;
       }
@@ -181,7 +194,7 @@ async function request<T>(
         const guidance: Record<number, string> = {
           [-101]: '请检查 BILIBILI_SESSDATA 是否有效或已过期',
           [-111]: '请检查 BILIBILI_BILI_JCT 是否有效',
-          [-352]: 'B 站风控拦截。可能是账号近期操作频繁（评论/点赞/投稿），建议等待 5-10 分钟后再试。自动已重试 2 次后降级到非 WBI 接口。',
+          [-352]: 'B 站风控拦截。已自动换 buvid 指纹并刷新 WBI 密钥重试；仍失败通常是该 IP 近期请求过多或缺少 Cookie 字段。',
           [-400]: '请求参数错误，请检查视频 ID 格式是否正确或资源是否存在',
           [-403]: '权限不足，可能需要登录，或该内容需要大会员',
           [-404]: '请求的资源不存在',

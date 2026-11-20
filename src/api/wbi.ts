@@ -1,7 +1,8 @@
 import crypto from 'node:crypto';
 import { WbiKey } from '../types/index.js';
-import { getCookie } from '../config.js';
+import { getFullCookieString } from '../config.js';
 import { noProxyFetch } from './http.js';
+import { buvidCookiePart, ensureBuvid } from './buvid.js';
 
 // ─── 混淆表（固定，自 2023 年 3 月以来未变更） ────────────────
 
@@ -34,23 +35,35 @@ export async function getWbiKeys(): Promise<WbiKey> {
     return cachedKey;
   }
 
-  const cookie = getCookie();
+  // 未登录也必须带 buvid，否则风控会直接掐掉整个请求链
+  await ensureBuvid();
+
+  const buvid = buvidCookiePart();
+  const cookie = [getFullCookieString(), buvid].filter(Boolean).join('; ');
+
   const resp = await noProxyFetch('https://api.bilibili.com/x/web-interface/nav', {
     headers: {
-      'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
+      'User-Agent':
+        'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
       Referer: 'https://www.bilibili.com',
-      Cookie: `SESSDATA=${cookie.sessdata}`,
+      ...(cookie ? { Cookie: cookie } : {}),
     },
     signal: AbortSignal.timeout(10_000),
   });
 
   const json = (await resp.json()) as {
     code: number;
+    message?: string;
     data?: { wbi_img?: { img_url: string; sub_url: string } };
   };
 
-  if (json.code !== 0 || !json.data?.wbi_img) {
-    throw new Error(`获取 WBI 密钥失败: code=${json.code}`);
+  // 关键：未登录时 code = -101，但 data.wbi_img 照常返回，签名完全可用。
+  // 只有拿不到 wbi_img 才算真失败。（旧版把 -101 当致命错误，
+  // 导致 user_info / user_videos / video_subtitle 全部报「获取 WBI 密钥失败」）
+  if (!json.data?.wbi_img) {
+    throw new Error(
+      `获取 WBI 密钥失败: code=${json.code}${json.message ? ` ${json.message}` : ''}`
+    );
   }
 
   const { img_url, sub_url } = json.data.wbi_img;
